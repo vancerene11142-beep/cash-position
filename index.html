@@ -134,6 +134,10 @@
   .pay { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 2px 0 4px 34px; }
   .paysum { flex-basis: 100%; font-size: 12px; font-weight: 600; color: var(--warn); }
   .entry.settled .paysum { color: var(--excess); }
+  .entry.later { opacity: .8; border-left: 3px dashed var(--line); }
+  .later-tag { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-soft); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; margin-bottom: 4px; }
+  .subtotal.sub2 { margin-top: 4px; opacity: .75; } .subtotal.sub2 .amt { font-size: 15px; font-weight: 500; }
+  .chip.on { background: var(--ink); color: var(--paper, #fff); border-color: var(--ink); }
   .entry.settled .row input { text-decoration: line-through; opacity: .6; }
   .chip.hist { font-size: 11px; padding: 3px 8px; }
   .payform { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; align-items: center; }
@@ -361,6 +365,7 @@
         <div class="rows" id="rows-out"></div>
         <button class="addrow" id="add-out">+ Add line</button>
         <div class="subtotal"><span>Total OUT</span><span class="amt" id="total-out">0.00</span></div>
+        <div class="subtotal sub2" id="later-line" hidden><span id="later-lab">Tomorrow (not counted)</span><span class="amt" id="total-later">0.00</span></div>
       </div>
       <div class="side side-in">
         <div class="side-head"><h2>In</h2><button class="chip" id="move-cash">Move cash</button><span class="hint">cash you hold</span></div>
@@ -888,7 +893,7 @@
       id: r.id || nid(), name: r.name || '', amount: r.amount == null ? '' : String(r.amount),
       ok: r.ok !== false, src: r.src || 'manual', reason: r.reason || '',
       alts: Array.isArray(r.alts) ? r.alts : [], raw: r.raw || '', meta: r.meta || '',
-      no: r.no > 0 ? +r.no : 0, dupOk: !!r.dupOk,
+      no: r.no > 0 ? +r.no : 0, dupOk: !!r.dupOk, later: !!r.later,
       paid: Array.isArray(r.paid) ? r.paid.filter(function (x) { return x && x.a > 0; }).map(function (x) { return { a: +x.a, t: x.t || 0, id: x.id || '', loc: x.loc === 'SHOP' || x.loc === 'OFFICE' ? x.loc : '' }; }) : []
     };
   }
@@ -955,9 +960,12 @@
   /* ---------- totals ---------- */
   function sideTotalPaise(side) {
     var p = 0;
-    state[side].forEach(function (r) { p += balP(r); });
+    state[side].forEach(function (r) { if (!isLater(r)) p += balP(r); });
     return p;
   }
+  function isLater(r) { return !!r.later && r.src !== 'fixed' && balP(r) > 0; }       // payment marked "pay tomorrow": left out of today's OUT
+  function laterRows() { return state.out.filter(isLater); }
+  function laterTotalP() { var p = 0; laterRows().forEach(function (r) { p += balP(r); }); return p; }
   function paidP(r) { var p = 0; (r.paid || []).forEach(function (x) { p += paise(x.a); }); return p; }
   function balP(r) { var n = parseFloat(r.amount); return isNaN(n) ? 0 : paise(n) - paidP(r); }
   function numberRows(side) {            // serial numbers: given once, in the order amounts appear, never reused today
@@ -989,11 +997,11 @@
   }
   function orderMsg(r) {
     var side = sideOf(r), w = W(side), pays = r.paid || [], name = r.name || '—';
-    if (!pays.length) return name + ' – ₹' + fmt(parseFloat(r.amount));
+    if (!pays.length) return name + ' – ₹' + fmt(parseFloat(r.amount)) + (isLater(r) ? ' (tomorrow)' : '');
     var t = name + '\nOrder ₹' + fmt(parseFloat(r.amount));
     if (Array.isArray(r.parts) && r.parts.length > 1) t += ' (' + r.parts.map(function (a) { return fmt(a); }).join(' + ') + ')';
     t += '\n' + w.paid + ' ' + pays.map(function (pm) { return '₹' + fmt(pm.a) + (pm.t ? ' (' + clock(pm.t) + ')' : ''); }).join(' + ');
-    t += balP(r) > 0 ? '\nBalance ₹' + fmt(balP(r) / 100) : '\nSettled ✓';
+    t += balP(r) > 0 ? '\nBalance ₹' + fmt(balP(r) / 100) + (isLater(r) ? ' (tomorrow)' : '') : '\nSettled ✓';
     return t;
   }
   function sameNameBefore(side, row) {      // earlier line of the same person on this side (candidate to add together)
@@ -1039,7 +1047,7 @@
   }
   function snapRows(side) {
     return state[side].filter(function (r) { return hasAmount(r); }).map(function (r) {
-      return { no: r.no || 0, name: r.name || '', amt: parseFloat(r.amount), paid: paidP(r) / 100, bal: balP(r) / 100, fixed: r.src === 'fixed' };
+      return { no: r.no || 0, name: r.name || '', amt: parseFloat(r.amount), paid: paidP(r) / 100, bal: balP(r) / 100, fixed: r.src === 'fixed', later: isLater(r) };
     });
   }
   function saveDay() {
@@ -1056,7 +1064,7 @@
     function carry(side) {
       return state[side].filter(function (r) { return r.src !== 'fixed' && hasAmount(r) && balP(r) > 0; }).map(function (r) {
         return fix({ id: nid(), name: r.name, amount: String(balP(r) / 100), ok: true, src: 'carry',
-          meta: 'Carried from ' + dayLabel(todayKey()) + (paidP(r) > 0 ? ' · order ₹' + fmt(parseFloat(r.amount)) + ', ' + W(side).paidL + ' ₹' + fmt(paidP(r) / 100) : ''), raw: '' });
+          meta: (isLater(r) ? 'Marked for today · carried from ' : 'Carried from ') + dayLabel(todayKey()) + (paidP(r) > 0 ? ' · order ₹' + fmt(parseFloat(r.amount)) + ', ' + W(side).paidL + ' ₹' + fmt(paidP(r) / 100) : ''), raw: '' });
       });
     }
     var co = carry('out'), ci = carry('in');
@@ -1146,6 +1154,10 @@
       summary.classList.add('excess'); label.textContent = 'Excess'; figure.textContent = fmt(diffP / 100);
     }
     $('summary-eq').textContent = 'IN ₹' + fmt(i / 100) + '  −  OUT ₹' + fmt(o / 100);
+    var lr = laterRows(), lp = laterTotalP();
+    $('later-line').hidden = !lr.length;
+    $('later-lab').textContent = 'Tomorrow (not counted) · ' + lr.length + (lr.length === 1 ? ' payment' : ' payments');
+    $('total-later').textContent = fmt(lp / 100);
   }
 
   /* ---------- rendering ---------- */
@@ -1155,7 +1167,7 @@
     if (!Array.isArray(row.paid)) row.paid = [];
     var posKey = key === 'out' || key === 'in';
     var settled = posKey && row.src !== 'fixed' && hasAmount(row) && paidP(row) > 0 && balP(row) <= 0;
-    var entry = el('div', 'entry' + (row.ok ? '' : ' unverified') + (settled ? ' settled' : ''));
+    var entry = el('div', 'entry' + (row.ok ? '' : ' unverified') + (settled ? ' settled' : '') + (posKey && isLater(row) ? ' later' : ''));
     var line = el('div', 'row' + (posKey ? ' numbered' : ''));
     if (posKey) { var nb = el('span', 'no'); nb.textContent = row.no ? '#' + row.no : ''; line.appendChild(nb); }
 
@@ -1220,6 +1232,7 @@
 
     if (posKey && row.src !== 'fixed' && row.ok && hasAmount(row)) {
       var side = key, pay = el('div', 'pay'), left = balP(row);
+      if (side === 'out' && isLater(row)) { var lt = el('div', 'later-tag'); lt.textContent = 'Tomorrow · not in today\'s OUT'; pay.appendChild(lt); }
       if (row.paid.length) {
         var sm = el('div', 'paysum');
         sm.textContent = settled ? 'Settled ✓  (' + W(side).paidL + ' ₹' + fmt(paidP(row) / 100) + ')' : W(side).paid + ' ₹' + fmt(paidP(row) / 100) + '  ·  Balance ₹' + fmt(left / 100);
@@ -1254,6 +1267,14 @@
           f.appendChild(pi); f.appendChild(full); f.appendChild(go);
           pay.appendChild(f);
         }
+      }
+      if (side === 'out' && left > 0) {
+        var tm = el('button', 'chip' + (row.later ? ' on' : '')); tm.textContent = row.later ? '↩ Pay today' : '⏭ Pay tomorrow';
+        tm.addEventListener('click', function () {
+          row.later = !row.later; save(); renderAll();
+          toast(row.later ? '#' + (row.no || '') + ' ' + (row.name || '') + ' ₹' + fmt(balP(row) / 100) + ' moved to tomorrow' : '#' + (row.no || '') + ' ' + (row.name || '') + ' is back in today\'s OUT', function () { row.later = !row.later; save(); renderAll(); });
+        });
+        pay.appendChild(tm);
       }
       var cm = el('button', 'chip'); cm.textContent = 'Copy message';
       cm.addEventListener('click', function () { copyText(orderMsg(row), 'Message copied'); });
@@ -1506,10 +1527,15 @@
     var L = ['Cash position · ' + dayLabel(todayKey()), ''];
     [['OUT – to pay', 'out'], ['IN – cash & to collect', 'in']].forEach(function (g) {
       L.push(g[0]);
-      state[g[1]].filter(function (r) { return hasAmount(r) && balP(r) > 0; }).forEach(function (r) {
+      state[g[1]].filter(function (r) { return hasAmount(r) && balP(r) > 0 && !isLater(r); }).forEach(function (r) {
         L.push((r.name || '—') + ' ' + fmt(balP(r) / 100) + (paidP(r) > 0 ? ' (balance of ' + fmt(parseFloat(r.amount)) + ')' : ''));
       });
       L.push('Total ' + fmt(sideTotalPaise(g[1]) / 100), '');
+      if (g[1] === 'out' && laterRows().length) {
+        L.push('Tomorrow');
+        laterRows().forEach(function (r) { L.push((r.name || '—') + ' ' + fmt(balP(r) / 100)); });
+        L.push('Total ' + fmt(laterTotalP() / 100), '');
+      }
     });
     var d = sideTotalPaise('in') - sideTotalPaise('out');
     L.push(d === 0 ? 'Balanced ✓' : d < 0 ? 'Short ' + fmt(Math.abs(d) / 100) : 'Excess ' + fmt(d / 100));
@@ -1983,10 +2009,10 @@
 
   function drawPositionImage() {
     var W = 1080, pad = 56, rowH = 66;
-    var outRows = state.out.filter(function (r) { return hasAmount(r) && balP(r) > 0; }), inRows = state.in.filter(function (r) { return hasAmount(r) && balP(r) > 0; });
+    var outRows = state.out.filter(function (r) { return hasAmount(r) && balP(r) > 0 && !isLater(r); }), lateRows = laterRows(), inRows = state.in.filter(function (r) { return hasAmount(r) && balP(r) > 0; });
     var oP = sideTotalPaise('out'), iP = sideTotalPaise('in'), diffP = iP - oP;
     var secH = function (n) { return 92 + Math.max(1, n) * rowH + 84; };
-    var H = 200 + secH(outRows.length) + 24 + secH(inRows.length) + 24 + 250 + 70;
+    var H = 200 + secH(outRows.length) + 24 + secH(inRows.length) + 24 + 250 + 70 + (lateRows.length ? secH(lateRows.length) + 24 : 0);
 
     var c = document.createElement('canvas');
     c.width = W; c.height = H;
@@ -2042,6 +2068,7 @@
 
     var y1 = section(190, 'OUT', 'orders / amount owed', '#9a2f25', outRows, oP);
     var y2 = section(y1 + 24, 'IN', 'cash you hold', '#1f6b46', inRows, iP);
+    if (lateRows.length) y2 = section(y2 + 24, 'TOMORROW', 'not in today\'s total', '#6a6c61', lateRows, laterTotalP());
 
     // result
     var top = y2 + 24, h = 250;
