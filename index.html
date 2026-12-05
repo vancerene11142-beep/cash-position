@@ -373,6 +373,7 @@
         <div id="moves-list"></div>
         <button class="addrow" id="add-in">+ Add line</button>
         <div class="subtotal"><span>Total IN</span><span class="amt" id="total-in">0.00</span></div>
+        <div class="subtotal sub2" id="later-line-in" hidden><span id="later-lab-in">Tomorrow (not counted)</span><span class="amt" id="total-later-in">0.00</span></div>
       </div>
     </div>
 
@@ -963,9 +964,9 @@
     state[side].forEach(function (r) { if (!isLater(r)) p += balP(r); });
     return p;
   }
-  function isLater(r) { return !!r.later && r.src !== 'fixed' && balP(r) > 0; }       // payment marked "pay tomorrow": left out of today's OUT
-  function laterRows() { return state.out.filter(isLater); }
-  function laterTotalP() { var p = 0; laterRows().forEach(function (r) { p += balP(r); }); return p; }
+  function isLater(r) { return !!r.later && r.src !== 'fixed' && balP(r) > 0; }       // order marked "pay / receive tomorrow": left out of today's total
+  function laterRows(side) { return state[side || 'out'].filter(isLater); }
+  function laterTotalP(side) { var p = 0; laterRows(side).forEach(function (r) { p += balP(r); }); return p; }
   function paidP(r) { var p = 0; (r.paid || []).forEach(function (x) { p += paise(x.a); }); return p; }
   function balP(r) { var n = parseFloat(r.amount); return isNaN(n) ? 0 : paise(n) - paidP(r); }
   function numberRows(side) {            // serial numbers: given once, in the order amounts appear, never reused today
@@ -1154,10 +1155,12 @@
       summary.classList.add('excess'); label.textContent = 'Excess'; figure.textContent = fmt(diffP / 100);
     }
     $('summary-eq').textContent = 'IN ₹' + fmt(i / 100) + '  −  OUT ₹' + fmt(o / 100);
-    var lr = laterRows(), lp = laterTotalP();
-    $('later-line').hidden = !lr.length;
-    $('later-lab').textContent = 'Tomorrow (not counted) · ' + lr.length + (lr.length === 1 ? ' payment' : ' payments');
-    $('total-later').textContent = fmt(lp / 100);
+    [['out', '', 'payment'], ['in', '-in', 'collection']].forEach(function (g) {
+      var lr = laterRows(g[0]), lp = laterTotalP(g[0]);
+      $('later-line' + g[1]).hidden = !lr.length;
+      $('later-lab' + g[1]).textContent = 'Tomorrow (not counted) · ' + lr.length + ' ' + g[2] + (lr.length === 1 ? '' : 's');
+      $('total-later' + g[1]).textContent = fmt(lp / 100);
+    });
   }
 
   /* ---------- rendering ---------- */
@@ -1232,7 +1235,7 @@
 
     if (posKey && row.src !== 'fixed' && row.ok && hasAmount(row)) {
       var side = key, pay = el('div', 'pay'), left = balP(row);
-      if (side === 'out' && isLater(row)) { var lt = el('div', 'later-tag'); lt.textContent = 'Tomorrow · not in today\'s OUT'; pay.appendChild(lt); }
+      if (isLater(row)) { var lt = el('div', 'later-tag'); lt.textContent = 'Tomorrow · not in today\'s ' + (side === 'in' ? 'IN' : 'OUT'); pay.appendChild(lt); }
       if (row.paid.length) {
         var sm = el('div', 'paysum');
         sm.textContent = settled ? 'Settled ✓  (' + W(side).paidL + ' ₹' + fmt(paidP(row) / 100) + ')' : W(side).paid + ' ₹' + fmt(paidP(row) / 100) + '  ·  Balance ₹' + fmt(left / 100);
@@ -1268,11 +1271,11 @@
           pay.appendChild(f);
         }
       }
-      if (side === 'out' && left > 0) {
-        var tm = el('button', 'chip' + (row.later ? ' on' : '')); tm.textContent = row.later ? '↩ Pay today' : '⏭ Pay tomorrow';
+      if (left > 0) {
+        var tm = el('button', 'chip' + (row.later ? ' on' : '')); tm.textContent = side === 'in' ? (row.later ? '↩ Receive today' : '⏭ Receive tomorrow') : (row.later ? '↩ Pay today' : '⏭ Pay tomorrow');
         tm.addEventListener('click', function () {
           row.later = !row.later; save(); renderAll();
-          toast(row.later ? '#' + (row.no || '') + ' ' + (row.name || '') + ' ₹' + fmt(balP(row) / 100) + ' moved to tomorrow' : '#' + (row.no || '') + ' ' + (row.name || '') + ' is back in today\'s OUT', function () { row.later = !row.later; save(); renderAll(); });
+          toast(row.later ? '#' + (row.no || '') + ' ' + (row.name || '') + ' ₹' + fmt(balP(row) / 100) + ' moved to tomorrow' : '#' + (row.no || '') + ' ' + (row.name || '') + ' is back in today\'s ' + (side === 'in' ? 'IN' : 'OUT'), function () { row.later = !row.later; save(); renderAll(); });
         });
         pay.appendChild(tm);
       }
@@ -1531,10 +1534,10 @@
         L.push((r.name || '—') + ' ' + fmt(balP(r) / 100) + (paidP(r) > 0 ? ' (balance of ' + fmt(parseFloat(r.amount)) + ')' : ''));
       });
       L.push('Total ' + fmt(sideTotalPaise(g[1]) / 100), '');
-      if (g[1] === 'out' && laterRows().length) {
-        L.push('Tomorrow');
-        laterRows().forEach(function (r) { L.push((r.name || '—') + ' ' + fmt(balP(r) / 100)); });
-        L.push('Total ' + fmt(laterTotalP() / 100), '');
+      if (laterRows(g[1]).length) {
+        L.push(g[1] === 'out' ? 'Pay tomorrow' : 'Receive tomorrow');
+        laterRows(g[1]).forEach(function (r) { L.push((r.name || '—') + ' ' + fmt(balP(r) / 100)); });
+        L.push('Total ' + fmt(laterTotalP(g[1]) / 100), '');
       }
     });
     var d = sideTotalPaise('in') - sideTotalPaise('out');
@@ -1730,12 +1733,20 @@
     var p = tok.split('.'), v = parseFloat(p[0] + (p.length > 1 ? '.' + p.slice(1).join('') : ''));
     return isNaN(v) ? 0 : Math.round(v * state.box * 100) / 100;
   }
+  function badToken(tok, unit, after) {      // dates, times and list numbers are not amounts
+    if (/\.$/.test(tok) || /\.\./.test(tok)) return true;                                   // "1." of a numbered list
+    if (!unit && !/\d\.\d/.test(tok)) return true;                                           // a coded amount needs a dot or a b / bx / box
+    var p = tok.split('.');
+    if (p.length === 3 && /^(19|20)\d\d$/.test(p[2]) && +p[0] <= 31 && +p[1] <= 12) return true;   // 05.12.2026
+    if (p.length === 2 && p[1].length === 2 && +p[0] <= 24 && +p[1] <= 59 && /^\s*(?:[ap]\.?m\b|hrs\b|o'?clock)/i.test(after || '')) return true;   // 5.30 pm
+    return false;
+  }
   function extractReceipts(text, side) {      // returns { items, rest }
     var items = [], keep = [], re = new RegExp('^(.*?)(?:^|[\\s\\-:])(\\d+(?:\\.[\\d.]*)?)\\s*(box(?:es)?|bx|b)?(?![A-Za-z0-9])(.*?)\\b(?:' + KW[side] + ')\\b', 'i');
     String(text).replace(/[‎‏‪-‮⁦-⁩﻿]/g, '').replace(/[  ]/g, ' ').split(/\r?\n/).forEach(function (line) {
-      var body = line.replace(HDR, '').replace(HDR2, '').trim();
+      var body = line.replace(HDR, '').replace(HDR2, '').trim().replace(/^\(?\d{1,2}[.)]\s+(?=\S)/, '');
       var m = body.match(re);
-      if (m && (m[2].indexOf('.') >= 0 || m[3])) {
+      if (m && (m[2].indexOf('.') >= 0 || m[3]) && !badToken(m[2], m[3], body.slice(m.index + m[0].indexOf(m[2]) + m[2].length + (m[3] ? m[3].length + 1 : 0)))) {
         var a = codeValue(m[2]), name = m[1].trim().replace(/[-:]+$/, '').trim(), note = m[4].trim();
         if (!name && keep.length) {                       // name written on the line above
           var prev = keep[keep.length - 1].trim();
@@ -1753,16 +1764,16 @@
     var items = [], left = 0, prevName = '';
     var WORDS = /\b(?:received|recd|rcvd|receive|paid|pd|pay|payment|cash|rs|inr|rupees|ok|done|box(?:es)?|bx)\b|₹/gi;
     String(text).replace(/[‎‏‪-‮⁦-⁩﻿]/g, '').replace(/[  ]/g, ' ').split(/\r?\n/).forEach(function (line) {
-      var body = line.replace(HDR, '').replace(HDR2, '').trim();
+      var body = line.replace(HDR, '').replace(HDR2, '').trim().replace(/^\(?\d{1,2}[.)]\s+(?=\S)/, '');
       if (!body) return;
-      var m = body.match(/(\d[\d,]*(?:\.[\d.]*)?)\s*(box(?:es)?|bx|b)?(?![A-Za-z0-9])/i);
+      var m = body.match(/(\d[\d,]*(?:\.\d[\d.]*)?)\s*(box(?:es)?|bx|b)?(?![A-Za-z0-9])/i);
       if (!m) { if (body.length <= 40) prevName = body.replace(WORDS, ' ').replace(/[-:()]+/g, ' ').replace(/\s+/g, ' ').trim(); left++; return; }
       var tok = m[1].replace(/,/g, ''), unit = m[3] || m[2] || '', dots = (tok.match(/\./g) || []).length, a, code;
       var intPart = tok.split('.')[0];
       if (!unit && /,/.test(m[1])) { a = parseFloat(tok); code = m[1]; }                         // 52,332 or 1,46,372.30
       else if (!unit && (dots === 0 || (dots === 1 && intPart.length >= 4))) { a = parseFloat(tok); code = tok; }  // 52332 or 52332.50
       else { a = codeValue(tok); code = tok + (unit ? ' ' + unit : ''); }                         // 52.33.2b, 7.50 bx
-      if (!(a > 0)) { left++; return; }
+      if (!(a > 0) || badToken(tok, unit, body.slice(m.index + m[0].length - 0)) && !/,/.test(m[1]) && /\./.test(tok)) { left++; return; }
       var before = body.slice(0, m.index).replace(WORDS, ' ').replace(/[-:()]+$/g, ' ').replace(/\s+/g, ' ').trim();
       var after = body.slice(m.index + m[0].length).replace(WORDS, ' ').replace(/\s+/g, ' ').trim();
       var name = before.replace(/^[-:\s]+|[-:\s]+$/g, ''), note = after.replace(/^[-:\s]+|[-:\s]+$/g, '');
@@ -1842,6 +1853,8 @@
       var info = el('div', 'hint'), bad = '';
       info.textContent = 'Read as ' + it.code + (it.note ? ' ' + it.note : '') + ' → ₹' + fmt(it.a) + (it.plain ? '' : ' (1 box = ₹' + fmt(state.box) + ')');
       row.appendChild(info);
+      if (it.line) { var src = el('div', 'hint'); src.textContent = 'From: "' + (it.line.length > 90 ? it.line.slice(0, 90) + '…' : it.line) + '"'; src.style.fontStyle = 'italic'; row.appendChild(src); }
+      if (!it.name) { var nn = el('div', 'dupwarn'); nn.textContent = '⚠ No name found, so this line is not ticked. Check it is really a payment.'; row.appendChild(nn); }
       var info2 = el('div', 'hint');
       if (it.direct) info2.textContent = 'No open order for this: it is added as a direct entry (shows settled).';
       else if (it.pick) info2.textContent = '→ #' + it.pick.no + ' ' + (it.pick.name || '') + ' · balance ₹' + fmt(balP(it.pick) / 100) + ' → ₹' + fmt((balP(it.pick) - paise(it.a)) / 100);
@@ -1912,7 +1925,7 @@
       var dx = extractDirect(src, tab);
       if (!dx.items.length) { toast('No amount found. Check the text'); return; }
       var lc = pasteMode[tab];
-      dx.items.forEach(function (it) { it.dup = state.rcpt.indexOf(it.key) >= 0; it.on = !it.dup; it.loc = lc; it.direct = true; it.cands = []; it.pick = null; });
+      dx.items.forEach(function (it) { it.dup = state.rcpt.indexOf(it.key) >= 0; it.on = !it.dup && !!it.name; it.loc = lc; it.direct = true; it.cands = []; it.pick = null; });
       rcptItems[tab] = rcptItems[tab].concat(dx.items);
       ta.value = ''; pasteMode[tab] = 'order'; renderMode(tab); $('go-' + tab).textContent = 'Read messages';
       renderRcpt(tab);
@@ -1922,7 +1935,7 @@
     }
     var ex = extractReceipts(src, tab);
     if (ex.items.length) {
-      ex.items.forEach(function (it) { it.dup = state.rcpt.indexOf(it.key) >= 0; it.on = !it.dup; it.loc = 'OFFICE'; matchOrders(it, tab); });
+      ex.items.forEach(function (it) { it.dup = state.rcpt.indexOf(it.key) >= 0; it.on = !it.dup && !!it.name; it.loc = 'OFFICE'; matchOrders(it, tab); });
       rcptItems[tab] = rcptItems[tab].concat(ex.items); gotR = ex.items.length; src = ex.rest;
       renderRcpt(tab);
       if (!src.trim()) { ta.value = ''; var rc = $(tab === 'in' ? 'rcpt-card' : 'rcpt-card-out'); setTimeout(function () { rc.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 50); return; }
@@ -2009,10 +2022,10 @@
 
   function drawPositionImage() {
     var W = 1080, pad = 56, rowH = 66;
-    var outRows = state.out.filter(function (r) { return hasAmount(r) && balP(r) > 0 && !isLater(r); }), lateRows = laterRows(), inRows = state.in.filter(function (r) { return hasAmount(r) && balP(r) > 0; });
+    var outRows = state.out.filter(function (r) { return hasAmount(r) && balP(r) > 0 && !isLater(r); }), lateRows = laterRows('out'), lateIn = laterRows('in'), inRows = state.in.filter(function (r) { return hasAmount(r) && balP(r) > 0 && !isLater(r); });
     var oP = sideTotalPaise('out'), iP = sideTotalPaise('in'), diffP = iP - oP;
     var secH = function (n) { return 92 + Math.max(1, n) * rowH + 84; };
-    var H = 200 + secH(outRows.length) + 24 + secH(inRows.length) + 24 + 250 + 70 + (lateRows.length ? secH(lateRows.length) + 24 : 0);
+    var H = 200 + secH(outRows.length) + 24 + secH(inRows.length) + 24 + 250 + 70 + (lateRows.length ? secH(lateRows.length) + 24 : 0) + (lateIn.length ? secH(lateIn.length) + 24 : 0);
 
     var c = document.createElement('canvas');
     c.width = W; c.height = H;
@@ -2052,7 +2065,7 @@
         x.font = '600 32px ' + SERIF;
         var aw = x.measureText(amtTxt).width;
         x.font = '30px ' + SANS;
-        x.fillText(trimText(x, (r.no ? '#' + r.no + '  ' : '') + (r.name || '—') + (r.paid && r.paid.length ? (title === 'IN' ? '  (part received)' : '  (part paid)') : ''), W - 2 * pad - aw - 50), pad + 8, y + 44);
+        x.fillText(trimText(x, (r.no ? '#' + r.no + '  ' : '') + (r.name || '—') + (r.paid && r.paid.length ? (title === 'IN' || title === 'RECEIVE TOMORROW' ? '  (part received)' : '  (part paid)') : ''), W - 2 * pad - aw - 50), pad + 8, y + 44);
         x.font = '600 32px ' + SERIF; x.textAlign = 'right';
         x.fillText(amtTxt, W - pad - 8, y + 44);
         y += rowH;
@@ -2068,7 +2081,8 @@
 
     var y1 = section(190, 'OUT', 'orders / amount owed', '#9a2f25', outRows, oP);
     var y2 = section(y1 + 24, 'IN', 'cash you hold', '#1f6b46', inRows, iP);
-    if (lateRows.length) y2 = section(y2 + 24, 'TOMORROW', 'not in today\'s total', '#6a6c61', lateRows, laterTotalP());
+    if (lateRows.length) y2 = section(y2 + 24, 'PAY TOMORROW', 'not in today\'s total', '#6a6c61', lateRows, laterTotalP('out'));
+    if (lateIn.length) y2 = section(y2 + 24, 'RECEIVE TOMORROW', 'not in today\'s total', '#6a6c61', lateIn, laterTotalP('in'));
 
     // result
     var top = y2 + 24, h = 250;
